@@ -18,22 +18,25 @@ const q = "\"'`"
 // filenames with a known extension. The surrounding delimiters keep matches
 // anchored to string and attribute boundaries. Written for Go's RE2 engine:
 // no backreferences, and character classes avoid literal grouping parens.
+// A match starts at a quote and ends at a quote or at whitespace: a quoted
+// string that begins with an endpoint and goes on with text ("api/x.php?a=1
+// and more", "https://x.com/docs for info") yields just the endpoint.
 var linkPattern = regexp.MustCompile(`[` + q + `](` +
 	// 1. Absolute or scheme-relative URL: a domain, localhost, an IPv4 or a
 	//    bracketed IPv6 host, optional userinfo and port, then the rest.
-	`(?:[a-zA-Z][a-zA-Z0-9+.-]{0,9}://|//)` + hostPattern + `(?:[/?#][^` + q + `]*)?` +
+	`(?:[a-zA-Z][a-zA-Z0-9+.-]{0,9}://|//)` + hostPattern + `(?:[/?#][^` + q + `\s<>]*)?` +
 	`|` +
 	// 2. Rooted or dot-relative path (first char after the slash must be a
 	//    normal path character, which rules out "//" comments and globs)
 	`(?:/|\./|\.\./)[a-zA-Z0-9_~\-.][^` + q + `<>,;|*()\s]*` +
 	`|` +
 	// 3. dir/file.ext with optional query or subpath
-	`[a-zA-Z0-9_\-/]+/[a-zA-Z0-9_\-/]+\.(?:[a-zA-Z]{1,4}|action)(?:[?/][^` + q + `]*)?` +
+	`[a-zA-Z0-9_\-/]+/[a-zA-Z0-9_\-/]+\.(?:[a-zA-Z]{1,4}|action)(?:[?/][^` + q + `\s<>]*)?` +
 	`|` +
 	// 4. Bare file.ext with an interesting extension, dotted/hashed names
 	//    included (main.bundle.js, app.a1b2c3.js)
-	`[a-zA-Z0-9_\-]+(?:\.[a-zA-Z0-9_\-]+)*\.(?:` + fileExts + `)(?:\?[^` + q + `]*)?` +
-	`)[` + q + `]`)
+	`[a-zA-Z0-9_\-]+(?:\.[a-zA-Z0-9_\-]+)*\.(?:` + fileExts + `)(?:\?[^` + q + `\s<>]*)?` +
+	`)(?:[` + q + `]|\s)`)
 
 // hostPattern is the host part of an absolute URL: optional userinfo, then a
 // domain with an alphabetic TLD, localhost, an IPv4 address or a bracketed
@@ -85,6 +88,7 @@ func Find(body string, opt Options) []Link {
 		candidates = append(candidates, trimTrailing(m))
 	}
 	for _, val := range candidates {
+		val = cutOpenPlaceholder(val)
 		if val == "" {
 			continue
 		}
@@ -127,6 +131,16 @@ func trimTrailing(u string) string {
 		u = u[:len(u)-1]
 	}
 	return u
+}
+
+// cutOpenPlaceholder drops a template expression the match stopped inside
+// of: `/a?${new URLSearchParams(q)}` ends at the space, leaving "/a?${new",
+// which is cut back to "/a?". Complete placeholders (/tpl/${id}/edit) stay.
+func cutOpenPlaceholder(v string) string {
+	if i := strings.LastIndex(v, "${"); i >= 0 && !strings.Contains(v[i:], "}") {
+		return v[:i]
+	}
+	return v
 }
 
 // restorePlaceholders undoes the escaping url.URL applies to template

@@ -178,3 +178,31 @@ func TestNoFalsePositives(t *testing.T) {
 		t.Errorf("unexpected matches: %v", got)
 	}
 }
+
+func TestEndpointFollowedByText(t *testing.T) {
+	body := `a="https://example.com/docs for info";b="api/v1/x.php?a=1 and more";c="config.json?v=1 now";` +
+		`d="/api/users and more";e="See https://example.com/other for info";f='open config.json?v=2 now'`
+	got := values(Find(body, Options{}))
+	want := []string{"https://example.com/docs", "api/v1/x.php?a=1", "config.json?v=1", "/api/users", "https://example.com/other"}
+	for _, w := range want {
+		if _, ok := got[w]; !ok {
+			t.Errorf("missing %q (got %v)", w, keys(got))
+		}
+	}
+	if len(got) != len(want) {
+		t.Errorf("got %d links, want %d (no copies with trailing text): %v", len(got), len(want), keys(got))
+	}
+}
+
+func TestOpenTemplateExpressionCut(t *testing.T) {
+	body := "a=`/site/keyboard_shortcuts?${new URLSearchParams({x:1})}`;b=`/tpl/${id}/edit`;c=`${base} more`"
+	got := values(Find(body, Options{}))
+	for _, w := range []string{"/site/keyboard_shortcuts?", "/tpl/${id}/edit"} {
+		if _, ok := got[w]; !ok {
+			t.Errorf("missing %q (got %v)", w, keys(got))
+		}
+	}
+	if len(got) != 2 {
+		t.Errorf("got %v", keys(got))
+	}
+}

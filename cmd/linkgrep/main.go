@@ -22,7 +22,7 @@ import (
 	"github.com/admiralhr99/linkgrep/internal/extract"
 )
 
-const version = "0.2.0"
+const version = "0.2.1"
 const maxBody = 25 << 20
 
 type options struct {
