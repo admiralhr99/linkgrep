@@ -206,3 +206,70 @@ func TestOpenTemplateExpressionCut(t *testing.T) {
 		t.Errorf("got %v", keys(got))
 	}
 }
+
+// The cases Pegex's base regex catches: line breaks (real or escaped) as
+// delimiters, route/template markers after the slash, cfm/pl files.
+func TestPegexBaseCoverage(t *testing.T) {
+	body := "var a = \"foo\\n/api/v1/escaped-newline\\nbar\";\n" +
+		"/api/v1/line-start-path\n" +
+		"./relative/line-start.js\n" +
+		`routes = [{path: "/:userId/edit"}, {path: "/@vite/client"}, {p: "/{tenant}/settings"}, {p: "/?page=2"}, {p: "/#/admin/users"}];` + "\n" +
+		`x = "index.cfm"; y = "cgi-bin/script.pl"; z = "search.pl?q=1"; w = "report.cfm?id=2"; v = "/${locale}/products";` + "\n" +
+		`h = "Service.asmx"; g = "upload.ashx"; f = "/cgi-bin/test.cgi";` + "\n"
+	got := values(Find(body, Options{}))
+	want := []string{"/api/v1/escaped-newline", "/api/v1/line-start-path", "./relative/line-start.js",
+		"/:userId/edit", "/@vite/client", "/{tenant}/settings", "/?page=2", "/#/admin/users",
+		"index.cfm", "cgi-bin/script.pl", "search.pl?q=1", "report.cfm?id=2", "/${locale}/products",
+		"Service.asmx", "upload.ashx", "/cgi-bin/test.cgi"}
+	for _, w := range want {
+		if _, ok := got[w]; !ok {
+			t.Errorf("missing %q (got %v)", w, keys(got))
+		}
+	}
+	if len(got) != len(want) {
+		t.Errorf("got %d endpoints, want %d: %v", len(got), len(want), keys(got))
+	}
+}
+
+func TestEscapedQuotesInStrings(t *testing.T) {
+	body := `x = "<a href=\"/foo/bar\">link</a><img src=\"https://cdn.t.com/i.png\">"; y = '<a href=\'/single\'>'`
+	got := values(Find(body, Options{}))
+	for _, w := range []string{"/foo/bar", "https://cdn.t.com/i.png", "/single"} {
+		if _, ok := got[w]; !ok {
+			t.Errorf("missing %q (got %v)", w, keys(got))
+		}
+	}
+	for v := range got {
+		if strings.Contains(v, `\`) {
+			t.Errorf("backslash kept in %q", v)
+		}
+	}
+}
+
+func TestPlaceholderOnlyRoutesDropped(t *testing.T) {
+	body := `a="/${e}"; b="/${n}/${a}"; c="/:$1"; d="/:/"; e="/{id}"; f="/:owner/:repo"; g="/${u}/settings"; h="/404"; i="/#"; j="/?"`
+	got := values(Find(body, Options{}))
+	for _, w := range []string{"/:owner/:repo", "/${u}/settings", "/404"} {
+		if _, ok := got[w]; !ok {
+			t.Errorf("missing %q", w)
+		}
+	}
+	for _, bad := range []string{"/${e}", "/${n}/${a}", "/:$1", "/:/", "/{id}", "/#", "/?"} {
+		if _, ok := got[bad]; ok {
+			t.Errorf("placeholder-only %q reported", bad)
+		}
+	}
+}
+
+func TestSpacedFileNames(t *testing.T) {
+	body := `a = "/files/My Document.pdf"; b = "/api/x and more text"; c = "/docs/see the guide"; d = '../img/new logo.png'`
+	got := values(Find(body, Options{}))
+	for _, w := range []string{"/files/My Document.pdf", "/api/x", "/docs/see", "../img/new logo.png"} {
+		if _, ok := got[w]; !ok {
+			t.Errorf("missing %q (got %v)", w, keys(got))
+		}
+	}
+	if _, ok := got["/files/My"]; ok {
+		t.Error("cut-off /files/My also reported")
+	}
+}
