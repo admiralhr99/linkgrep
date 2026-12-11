@@ -19,8 +19,9 @@ const q = "\"'`"
 // anchored to string and attribute boundaries. Written for Go's RE2 engine:
 // no backreferences, and character classes avoid literal grouping parens.
 var linkPattern = regexp.MustCompile(`[` + q + `](` +
-	// 1. Absolute or scheme-relative URL
-	`(?:[a-zA-Z][a-zA-Z0-9+.-]{0,9}://|//)[^` + q + `/]+\.[a-zA-Z]{2,}[^` + q + `]*` +
+	// 1. Absolute or scheme-relative URL: a domain, localhost, an IPv4 or a
+	//    bracketed IPv6 host, optional userinfo and port, then the rest.
+	`(?:[a-zA-Z][a-zA-Z0-9+.-]{0,9}://|//)` + hostPattern + `(?:[/?#][^` + q + `]*)?` +
 	`|` +
 	// 2. Rooted or dot-relative path (first char after the slash must be a
 	//    normal path character, which rules out "//" comments and globs)
@@ -31,8 +32,26 @@ var linkPattern = regexp.MustCompile(`[` + q + `](` +
 	`|` +
 	// 4. Bare file.ext with an interesting extension, dotted/hashed names
 	//    included (main.bundle.js, app.a1b2c3.js)
-	`[a-zA-Z0-9_\-]+(?:\.[a-zA-Z0-9_\-]+)*\.(?:php|asp|aspx|jsp|json|js|action|html?|xml|ya?ml|bak|do|txt|xls|xlsx|zip|tar|gz|sql|config|env)(?:\?[^` + q + `]*)?` +
+	`[a-zA-Z0-9_\-]+(?:\.[a-zA-Z0-9_\-]+)*\.(?:` + fileExts + `)(?:\?[^` + q + `]*)?` +
 	`)[` + q + `]`)
+
+// hostPattern is the host part of an absolute URL: optional userinfo, then a
+// domain with an alphabetic TLD, localhost, an IPv4 address or a bracketed
+// IPv6 address, and an optional port.
+const hostPattern = `(?:[^` + q + `/?#\s@]+@)?` +
+	`(?:[^` + q + `/?#\s:@]+\.[a-zA-Z]{2,}|localhost|\d{1,3}(?:\.\d{1,3}){3}|\[[0-9a-fA-F:.]+\])` +
+	`(?::\d{1,5})?`
+
+// fileExts are the extensions a bare file name needs to be reported.
+const fileExts = `php|aspx?|jsp|json|mjs|cjs|jsx?|tsx?|map|action|html?|xml|ya?ml|bak|do|txt|log|csv|xlsx?|zip|tar|gz|sql|config|conf|cfg|ini|env|properties|graphql|gql|wsdl|wadl|wasm`
+
+// bareURLPattern finds absolute URLs written without quotes, as in plain
+// text, logs, comments or HTML text.
+var bareURLPattern = regexp.MustCompile(`(?i)\b(?:https?|wss?|ftp)://` + hostPattern + `(?:[/?#][^\s"'` + "`" + `<>\\^{|}]*)?`)
+
+// unescape undoes the escapes JSON and JavaScript use for slashes, so
+// "https:\/\/x.com\/api" and "\u002Fapi\u002Fv1" are found.
+var unescaper = strings.NewReplacer(`\/`, `/`, `\u002F`, `/`, `\u002f`, `/`, `\x2F`, `/`, `\x2f`, `/`)
 
 // Link is one extracted endpoint.
 type Link struct {
@@ -55,10 +74,17 @@ func Find(body string, opt Options) []Link {
 	if opt.Base != "" {
 		baseURL, _ = url.Parse(opt.Base)
 	}
+	body = unescaper.Replace(body)
 	seen := make(map[string]struct{})
 	var out []Link
+	var candidates []string
 	for _, m := range linkPattern.FindAllStringSubmatch(body, -1) {
-		val := m[1]
+		candidates = append(candidates, m[1])
+	}
+	for _, m := range bareURLPattern.FindAllString(body, -1) {
+		candidates = append(candidates, trimTrailing(m))
+	}
+	for _, val := range candidates {
 		if val == "" {
 			continue
 		}
@@ -76,13 +102,41 @@ func Find(body string, opt Options) []Link {
 		link := Link{Value: val, Absolute: abs}
 		if baseURL != nil {
 			if ref, err := url.Parse(val); err == nil {
-				link.Resolved = baseURL.ResolveReference(ref).String()
+				link.Resolved = restorePlaceholders(val, baseURL.ResolveReference(ref).String())
 			}
 		}
 		out = append(out, link)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Value < out[j].Value })
 	return out
+}
+
+// trimTrailing removes punctuation that ends the sentence rather than the
+// URL: "see https://x.com/a." or "(https://x.com/b)". A closing bracket is
+// kept when the URL itself opened one (wiki/Foo_(bar)).
+func trimTrailing(u string) string {
+	for u != "" {
+		last := u[len(u)-1]
+		switch {
+		case strings.IndexByte(".,;:!?*", last) >= 0:
+		case last == ')' && strings.Count(u, "(") < strings.Count(u, ")"):
+		case last == ']' && strings.Count(u, "[") < strings.Count(u, "]"):
+		default:
+			return u
+		}
+		u = u[:len(u)-1]
+	}
+	return u
+}
+
+// restorePlaceholders undoes the escaping url.URL applies to template
+// placeholders such as ${id} or {id}, so a resolved link keeps them readable
+// (/tpl/${id}/edit, not /tpl/$%7Bid%7D/edit).
+func restorePlaceholders(orig, resolved string) string {
+	if !strings.ContainsAny(orig, "{}") {
+		return resolved
+	}
+	return strings.NewReplacer("%7B", "{", "%7D", "}", "%7b", "{", "%7d", "}").Replace(resolved)
 }
 
 func isAbsolute(v string) bool {

@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -21,7 +22,7 @@ import (
 	"github.com/admiralhr99/linkgrep/internal/extract"
 )
 
-const version = "0.1.0"
+const version = "0.2.0"
 const maxBody = 25 << 20
 
 type options struct {
@@ -59,6 +60,14 @@ func run() int {
 		fmt.Fprintln(os.Stderr, "error: -a and -r are mutually exclusive")
 		return 2
 	}
+	if o.url != "" && o.file != "" {
+		fmt.Fprintln(os.Stderr, "error: -u and -f are mutually exclusive")
+		return 2
+	}
+	// "example.com/app.js" is fetched over https, so resolve against that
+	// too; a scheme-less base would otherwise parse as a bare path.
+	o.url = withScheme(o.url)
+	o.base = withScheme(o.base)
 	if o.base == "" {
 		o.base = o.url
 	}
@@ -79,20 +88,37 @@ func run() int {
 	})
 
 	out := bufio.NewWriter(os.Stdout)
-	defer out.Flush()
 	enc := json.NewEncoder(out)
+	var werr error
 	for _, l := range links {
 		if o.jsonOut {
-			enc.Encode(l)
-			continue
-		}
-		if l.Resolved != "" {
-			fmt.Fprintln(out, l.Resolved)
+			werr = enc.Encode(l)
+		} else if l.Resolved != "" {
+			_, werr = fmt.Fprintln(out, l.Resolved)
 		} else {
-			fmt.Fprintln(out, l.Value)
+			_, werr = fmt.Fprintln(out, l.Value)
+		}
+		if werr != nil {
+			break
 		}
 	}
+	if err := out.Flush(); werr == nil {
+		werr = err
+	}
+	if werr != nil && !errors.Is(werr, syscall.EPIPE) {
+		fmt.Fprintf(os.Stderr, "error: writing output: %v\n", werr)
+		return 1
+	}
 	return 0
+}
+
+// withScheme adds https:// to a URL given without a scheme.
+func withScheme(u string) string {
+	u = strings.TrimSpace(u)
+	if u == "" || strings.Contains(u, "://") {
+		return u
+	}
+	return "https://" + strings.TrimPrefix(u, "//")
 }
 
 func readInput(ctx context.Context, o options) (string, error) {
@@ -103,8 +129,8 @@ func readInput(ctx context.Context, o options) (string, error) {
 		b, err := os.ReadFile(o.file)
 		return string(b), err
 	default:
-		fi, _ := os.Stdin.Stat()
-		if fi.Mode()&os.ModeCharDevice != 0 {
+		fi, err := os.Stdin.Stat()
+		if err != nil || fi.Mode()&os.ModeCharDevice != 0 {
 			return "", fmt.Errorf("no input: use -u, -f, or pipe data on stdin")
 		}
 		b, err := io.ReadAll(io.LimitReader(os.Stdin, maxBody))
@@ -114,9 +140,6 @@ func readInput(ctx context.Context, o options) (string, error) {
 
 func fetch(ctx context.Context, o options) (string, error) {
 	u := o.url
-	if !strings.HasPrefix(u, "http://") && !strings.HasPrefix(u, "https://") {
-		u = "https://" + u
-	}
 	client := &http.Client{
 		Timeout: o.timeout,
 		Transport: &http.Transport{
@@ -134,6 +157,10 @@ func fetch(ctx context.Context, o options) (string, error) {
 		return "", err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		// Error pages often still link to real endpoints, so keep going.
+		fmt.Fprintf(os.Stderr, "warning: %s returned HTTP %s\n", u, resp.Status)
+	}
 	b, err := io.ReadAll(io.LimitReader(resp.Body, maxBody))
 	return string(b), err
 }

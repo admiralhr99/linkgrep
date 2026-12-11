@@ -114,3 +114,67 @@ func TestRealisticBundle(t *testing.T) {
 	}
 	_ = strings.TrimSpace
 }
+
+func TestHostsIPsAndPorts(t *testing.T) {
+	body := `a="http://10.0.0.5:8080/admin";b='http://localhost:3000/api';c="https://[::1]:8443/x";` +
+		`d="https://user:pw@internal.example.com/p";e="https://x.example.com:8443";f="//192.168.1.1/cfg"`
+	got := values(Find(body, Options{}))
+	for _, want := range []string{"http://10.0.0.5:8080/admin", "http://localhost:3000/api", "https://[::1]:8443/x",
+		"https://user:pw@internal.example.com/p", "https://x.example.com:8443", "//192.168.1.1/cfg"} {
+		if !got[want].Absolute {
+			t.Errorf("missing absolute %q (got %v)", want, keys(got))
+		}
+	}
+}
+
+func TestBareURLsInText(t *testing.T) {
+	text := "Docs at https://api.example.com/v2/users?id=1. Admin (http://10.0.0.5:8080/admin), " +
+		"wiki https://en.wikipedia.org/wiki/Foo_(bar) and ws://chat.example.com/socket!"
+	got := values(Find(text, Options{}))
+	for _, want := range []string{"https://api.example.com/v2/users?id=1", "http://10.0.0.5:8080/admin",
+		"https://en.wikipedia.org/wiki/Foo_(bar)", "ws://chat.example.com/socket"} {
+		if _, ok := got[want]; !ok {
+			t.Errorf("missing %q (got %v)", want, keys(got))
+		}
+	}
+	if len(got) != 4 {
+		t.Errorf("unexpected extras: %v", keys(got))
+	}
+}
+
+func TestEscapedSlashes(t *testing.T) {
+	body := `{"next":"https:\/\/x.example.com\/api\/v1?a=1","p":"/api/internal/users","q":"\x2Fhidden\x2Froute"}`
+	got := values(Find(body, Options{}))
+	for _, want := range []string{"https://x.example.com/api/v1?a=1", "/api/internal/users", "/hidden/route"} {
+		if _, ok := got[want]; !ok {
+			t.Errorf("missing %q (got %v)", want, keys(got))
+		}
+	}
+}
+
+func TestTemplatePlaceholdersResolved(t *testing.T) {
+	got := values(Find("x=`/tpl/${id}/edit`;y='/users/{userId}'", Options{Base: "https://t.example.com/app/"}))
+	if r := got["/tpl/${id}/edit"].Resolved; r != "https://t.example.com/tpl/${id}/edit" {
+		t.Errorf("resolved = %q", r)
+	}
+	if r := got["/users/{userId}"].Resolved; r != "https://t.example.com/users/{userId}" {
+		t.Errorf("resolved = %q", r)
+	}
+}
+
+func TestMoreFileExtensions(t *testing.T) {
+	body := `a="app.module.ts";b="schema.graphql";c="service.wsdl";d="main.js.map";e="settings.properties";f="chunk.mjs";g="run.log"`
+	got := values(Find(body, Options{}))
+	for _, want := range []string{"app.module.ts", "schema.graphql", "service.wsdl", "main.js.map", "settings.properties", "chunk.mjs", "run.log"} {
+		if _, ok := got[want]; !ok {
+			t.Errorf("missing %q (got %v)", want, keys(got))
+		}
+	}
+}
+
+func TestNoFalsePositives(t *testing.T) {
+	body := `a="// just a comment";b="1.2.3";c="a.b";d="http://";e="v2.0";f="@scope/pkg"`
+	if got := Find(body, Options{}); len(got) != 0 {
+		t.Errorf("unexpected matches: %v", got)
+	}
+}
